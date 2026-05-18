@@ -2,6 +2,28 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+function timestampSuffix() {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
+function backupConfigFile(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  const backupPath = `${filePath}.backup.${timestampSuffix()}`;
+  fs.copyFileSync(filePath, backupPath);
+  return backupPath;
+}
+
+function atomicWriteJSON(filePath, obj) {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(obj, null, 2));
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
 const LOG_PREFIX = '[hxa-connect post-upgrade]';
 const configPath = path.join(process.env.HOME, 'zylos/components/hxa-connect/config.json');
 
@@ -16,21 +38,17 @@ try {
   const migrations = [];
   let migrated = false;
 
-  // Migration: deprecate display_name field
-  //
-  // The field is no longer read by the service, but we preserve the user's
-  // value under `_legacy_display_name` rather than dropping it outright, so
-  // anyone who hand-set it can recover the value if needed. Re-running this
-  // migration is a no-op once display_name is gone.
+  // Migration: remove deprecated display_name field
   if (config.display_name !== undefined) {
-    config._legacy_display_name = config.display_name;
     delete config.display_name;
-    migrations.push('Removed deprecated display_name (preserved as _legacy_display_name)');
+    migrations.push('Removed deprecated display_name');
     migrated = true;
   }
 
   if (migrated) {
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+    const backupPath = backupConfigFile(configPath);
+    if (backupPath) console.log(`${LOG_PREFIX} Backed up config to ${path.basename(backupPath)}`);
+    atomicWriteJSON(configPath, config);
     console.log(`${LOG_PREFIX} Config migrated:`);
     migrations.forEach((m) => console.log(`  - ${m}`));
   } else {
